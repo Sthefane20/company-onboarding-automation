@@ -1,5 +1,4 @@
-# 📂 Automação de Onboarding de Empresas (Acessórias API)
-
+# 📂 Automação de Onboarding de Empresas
 Este é um robô (RPA) desenvolvido em Python projetado para orquestrar a criação de pastas em servidores locais de rede e manter a sincronia de nomes (Single Source of Truth) com o sistema de gestão Acessórias através da sua API REST.
 
 O script atua como um "trabalhador invisível" rodando em segundo plano (via Task Scheduler), escutando ativamente uma caixa de entrada do Gmail, aplicando regras de formatação de string (NLP básico) e garantindo a padronização do ambiente corporativo.
