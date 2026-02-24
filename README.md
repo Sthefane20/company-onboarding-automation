@@ -44,3 +44,45 @@ cd automacao-pastas-acessorias
 
 # Instale a biblioteca de requisições HTTP
 pip install requests
+
+3. Configuração de Variáveis de Ambiente
+Na raiz do projeto, você encontrará o arquivo .env.example. Renomeie este arquivo para .env (removendo o .example) e preencha as suas credenciais reais:
+
+EMAIL_CONTA=seu_email@gmail.com
+EMAIL_SENHA=suasenha16digitosgeradanogoogle
+TOKEN_ACESSORIAS=seu_token_aqui
+CAMINHO_REDE=\\Caminho\Do\Seu\Servidor\Local
+CAMINHO_LOGS=logs
+ASSUNTO_GATILHO=CAPA DO PROCESSO
+MARCADOR_GMAIL=Pasta Criada
+EMAIL_RELATORIO_DESTINO=seu_email_gestor@empresa.com
+ENVIAR_RELATORIO_EMAIL=1
+
+4. Execução Manual
+Para testar a automação no terminal:
+
+Bash
+
+python seu_arquivo_principal.py
+5. Execução Agendada (Windows Server)
+Para colocar o robô em produção, configure o Task Scheduler (Agendador de Tarefas do Windows):
+
+Marque a opção "Executar com privilégios mais altos".
+
+Marque a opção "Executar estando o usuário logado ou não".
+
+Configure o gatilho (Trigger) para rodar a cada 2 horas indefinidamente.
+
+Na aba "Ações", aponte para o seu python.exe, passe o nome do script em "Argumentos" e coloque o caminho completo da pasta do projeto no campo "Iniciar em".
+
+📚 Bibliotecas Utilizadas
+
+Este projeto foca na alta performance e segurança utilizando principalmente bibliotecas nativas (built-in) do Python:
+
+imaplib / email / smtplib (Manipulação de caixa de entrada e envio de relatórios)
+
+os / re / datetime (Navegação de sistema, manipulação de strings/regex e controle de tempo)
+
+unicodedata / html (Normalização e decodificação de e-mails em HTML)
+
+requests (Única biblioteca externa, utilizada para consumo e disparo de ações na API Restful do Acessórias).
