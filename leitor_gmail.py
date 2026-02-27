@@ -60,6 +60,25 @@ SUBPASTAS_PADRAO = (
     "Contábil",
     "Regularização Fiscal",
 )
+FISCAL_ANO_PADRAO = os.getenv("FISCAL_ANO_PADRAO", "2026").strip() or "2026"
+FISCAL_MESES_PADRAO = tuple(f"{mes:02d}" for mes in range(1, 13))
+SUBPASTAS_MENSAIS_FISCAL = (
+    "APURAÇÕES",
+    "DECLARAÇÕES",
+    "DIVERSOS",
+)
+SUBPASTAS_DIVERSOS_FISCAL = (
+    "CONSULTA PENDENCIAS",
+    "CONVERSAS IMPORTANTES",
+    "DOSSIÊ",
+    "FISCALIZAÇÃO",
+    "MALHA FISCAL",
+    "ONBOARDING",
+    "PARCELAMENTOS",
+    "PROCESSOS",
+    "PROTOCOLOS INTERNOS",
+    "SUPERVISAO",
+)
 # =================================================
 
 
@@ -246,6 +265,35 @@ def limpar_nome_pasta(nome):
     """Remove caracteres inválidos para pastas no Windows"""
     return re.sub(r'[\\/*?:"<>|]', "", nome).strip()
 
+def criar_estrutura_fiscal(caminho_fiscal):
+    caminhos_criados = []
+
+    def criar_pasta(caminho):
+        ja_existia = os.path.exists(caminho)
+        os.makedirs(caminho, exist_ok=True)
+        if not ja_existia:
+            caminhos_criados.append(caminho)
+
+    caminho_ano = os.path.join(caminho_fiscal, FISCAL_ANO_PADRAO)
+    criar_pasta(caminho_ano)
+
+    for mes in FISCAL_MESES_PADRAO:
+        caminho_mes = os.path.join(caminho_ano, mes)
+        criar_pasta(caminho_mes)
+
+        for nome_subpasta_mes in SUBPASTAS_MENSAIS_FISCAL:
+            caminho_subpasta_mes = os.path.join(caminho_mes, nome_subpasta_mes)
+            criar_pasta(caminho_subpasta_mes)
+
+            if nome_subpasta_mes != "DIVERSOS":
+                continue
+
+            for nome_subpasta_diversos in SUBPASTAS_DIVERSOS_FISCAL:
+                caminho_subpasta_diversos = os.path.join(caminho_subpasta_mes, nome_subpasta_diversos)
+                criar_pasta(caminho_subpasta_diversos)
+
+    return caminhos_criados
+
 def criar_subpastas_padrao(caminho_pasta_principal):
     subpastas_criadas = []
     for nome_subpasta in SUBPASTAS_PADRAO:
@@ -255,6 +303,9 @@ def criar_subpastas_padrao(caminho_pasta_principal):
             os.makedirs(caminho_subpasta, exist_ok=True)
             if not ja_existia:
                 subpastas_criadas.append(caminho_subpasta)
+
+            if nome_subpasta.casefold() == "fiscal":
+                criar_estrutura_fiscal(caminho_subpasta)
         except Exception as e:
             print(f"Aviso: Falha ao criar subpasta padrão '{nome_subpasta}' em {caminho_pasta_principal}: {e}")
     return subpastas_criadas
