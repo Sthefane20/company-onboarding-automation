@@ -312,7 +312,7 @@ def criar_subpastas_padrao(caminho_pasta_principal):
 
 def formatar_nome_empresa(nome):
     """Limita o nome da empresa sem deixar conectivos soltos no final."""
-    nome = nome.strip()
+    nome = re.sub(r"\s*&\s*", " E ", nome or "").strip()
     palavras = nome.split()
     if not palavras:
         return ""
