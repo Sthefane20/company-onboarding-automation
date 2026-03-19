@@ -37,6 +37,11 @@ TOKEN_ACESSORIAS = os.getenv("TOKEN_ACESSORIAS", "")
 CAMINHO_REDE = os.getenv("CAMINHO_REDE", r"\\Serv-dados\arquivo acessorias")
 CAMINHO_LOGS = os.getenv("CAMINHO_LOGS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs"))
 ASSUNTO_GATILHO = os.getenv("ASSUNTO_GATILHO", "CAPA DO PROCESSO")
+ASSUNTOS_GATILHO_ADICIONAIS = tuple(
+    assunto.strip()
+    for assunto in os.getenv("ASSUNTOS_GATILHO_ADICIONAIS", "CAPA DO PROCESSO DOMÉSTICA").split("|")
+    if assunto.strip()
+)
 MARCADOR_GMAIL = os.getenv("MARCADOR_GMAIL", "Pasta Criada")
 EMAIL_RELATORIO_DESTINO = os.getenv("EMAIL_RELATORIO_DESTINO", "sthefane.suporte@contas.com.br")
 ENVIAR_RELATORIO_EMAIL = os.getenv("ENVIAR_RELATORIO_EMAIL", "1").strip().lower() in (
@@ -53,6 +58,12 @@ PALAVRAS_CHAVE_CORPO = (
     "constistuicao",
     "constustituicao",
     "migracao",
+)
+FRASES_CHAVE_CORPO = (
+    "Segue em anexo capa referente ao processo de DOMÉSTICA",
+)
+PALAVRAS_INDICADORAS_FAZENDA = (
+    "fazenda",
 )
 SUBPASTAS_PADRAO = (
     "Fiscal",
@@ -203,17 +214,38 @@ def enviar_relatorio_log_email(caminho_arquivo, assunto_email=None, corpo_email=
 
 # ================= INTEGRAÇÃO API ACESSÓRIAS =================
 
-def extrair_cnpj(texto):
-    """Busca um padrão de CNPJ no título do e-mail"""
-    padrao = r'\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}'
-    resultado = re.search(padrao, texto)
-    if resultado:
-        return re.sub(r'[^0-9]', '', resultado.group(0))
-    return None
+def extrair_documento(texto, assunto_domestica=False, assunto_fazenda=False):
+    """Busca o documento no título do e-mail conforme o tipo de processo."""
+    if assunto_domestica:
+        padroes = (
+            ("CPF", r"(?<!\d)\d{3}\.?\d{3}\.?\d{3}-?\d{2}(?!\d)"),
+            ("CAEPF", r"(?<!\d)(?:\d[\.\-/\s]?){13}\d(?!\d)"),
+        )
+    elif assunto_fazenda:
+        padroes = (
+            ("CAEPF", r"(?<!\d)(?:\d[\.\-/\s]?){13}\d(?!\d)"),
+        )
+    else:
+        padroes = (
+            ("CNPJ", r"(?<!\d)\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}(?!\d)"),
+        )
 
-def buscar_dados_empresa(cnpj):
+    for tipo_documento, padrao in padroes:
+        resultado = re.search(padrao, texto)
+        if not resultado:
+            continue
+
+        documento = re.sub(r"[^0-9]", "", resultado.group(0))
+        if tipo_documento == "CPF" and len(documento) == 11:
+            return tipo_documento, documento
+        if tipo_documento in {"CNPJ", "CAEPF"} and len(documento) == 14:
+            return tipo_documento, documento
+
+    return None, None
+
+def buscar_dados_empresa(identificador):
     """Faz um GET para pegar os dados atuais da empresa e não sobrescrevê-los em branco no POST"""
-    url = f"https://api.acessorias.com/companies/{cnpj}"
+    url = f"https://api.acessorias.com/companies/{identificador}"
     headers = {"Authorization": f"Bearer {TOKEN_ACESSORIAS}"}
     
     try:
@@ -224,13 +256,13 @@ def buscar_dados_empresa(cnpj):
         print(f"Erro de conexão ao buscar empresa no Acessórias: {e}")
     return None
 
-def atualizar_apelido_acessorias(cnpj, razao, fantasia, novo_apelido):
+def atualizar_apelido_acessorias(identificador, razao, fantasia, novo_apelido):
     """Faz um POST para forçar o Acessórias a usar o nome da pasta como Apelido oficial"""
     url = "https://api.acessorias.com/companies"
     headers = {"Authorization": f"Bearer {TOKEN_ACESSORIAS}"}
     
     payload = {
-        "cnpj": cnpj,
+        "cnpj": identificador,
         "nome": razao,
         "fantasia": fantasia,
         "apelido": novo_apelido
@@ -310,20 +342,64 @@ def criar_subpastas_padrao(caminho_pasta_principal):
             print(f"Aviso: Falha ao criar subpasta padrão '{nome_subpasta}' em {caminho_pasta_principal}: {e}")
     return subpastas_criadas
 
-def formatar_nome_empresa(nome):
+def formatar_nome_empresa(nome, sufixo=""):
     """Limita o nome da empresa sem deixar conectivos soltos no final."""
     nome = re.sub(r"\s*&\s*", " E ", nome or "").strip()
     palavras = nome.split()
     if not palavras:
         return ""
 
-    limite = min(3, len(palavras))
+    limite_base = 4 if sufixo in {"DOM", "FAZ"} else 3
+    limite = min(limite_base, len(palavras))
     conectivos = {"E", "DE", "DA", "DO", "DAS", "DOS"}
 
     while limite < len(palavras) and palavras[limite - 1].upper() in conectivos:
         limite += 1
 
-    return " ".join(palavras[:limite])
+    nome_formatado = " ".join(palavras[:limite])
+    if sufixo:
+        nome_formatado = f"{nome_formatado} {sufixo}"
+    return nome_formatado
+
+def extrair_nome_empresa_assunto(assunto):
+    partes = [parte.strip() for parte in re.split(r"\s*-\s*", assunto or "") if parte.strip()]
+    if not partes:
+        return assunto or ""
+
+    padroes_documento = (
+        re.compile(r"^\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}$"),
+        re.compile(r"^\d{3}\.?\d{3}\.?\d{3}-?\d{2}$"),
+        re.compile(r"^(?:\d[\.\-/\s]?){13}\d$"),
+    )
+    marcadores_ignorar = {"fazenda", "domestica"}
+
+    candidatos = []
+    for parte in partes:
+        parte_limpa = re.sub(
+            r"^(?:caepf|cpf|cnpj)\s*[:\-]?\s*",
+            "",
+            parte,
+            flags=re.IGNORECASE,
+        )
+        parte_limpa = re.sub(
+            r"^(?:\d[\.\-/\s]?){11,14}\s+",
+            "",
+            parte_limpa,
+        ).strip()
+        parte_normalizada = normalizar_texto(parte_limpa)
+        if parte_normalizada in ASSUNTOS_GATILHO_NORMALIZADOS:
+            continue
+        if parte_normalizada in marcadores_ignorar:
+            continue
+        if any(padrao.fullmatch(parte_limpa) for padrao in padroes_documento):
+            continue
+        if parte_limpa and any(char.isalpha() for char in parte_limpa):
+            candidatos.append(parte_limpa)
+
+    if candidatos:
+        return candidatos[-1]
+
+    return partes[-1]
 
 def normalizar_texto(texto):
     texto = unescape((texto or "").strip())
@@ -335,8 +411,24 @@ def normalizar_texto(texto):
 PALAVRAS_CHAVE_CORPO_NORMALIZADAS = tuple(
     dict.fromkeys(normalizar_texto(palavra) for palavra in PALAVRAS_CHAVE_CORPO)
 )
+FRASES_CHAVE_CORPO_NORMALIZADAS = tuple(
+    dict.fromkeys(normalizar_texto(frase) for frase in FRASES_CHAVE_CORPO)
+)
+PALAVRAS_INDICADORAS_FAZENDA_NORMALIZADAS = tuple(
+    dict.fromkeys(normalizar_texto(palavra) for palavra in PALAVRAS_INDICADORAS_FAZENDA)
+)
+ASSUNTOS_GATILHO_NORMALIZADOS = tuple(
+    dict.fromkeys(
+        normalizar_texto(assunto)
+        for assunto in (ASSUNTO_GATILHO, *ASSUNTOS_GATILHO_ADICIONAIS)
+        if assunto
+    )
+)
 PADRAO_PALAVRA_CHAVE = re.compile(
     r"\b(?:" + "|".join(re.escape(palavra) for palavra in PALAVRAS_CHAVE_CORPO_NORMALIZADAS) + r")\b"
+)
+PADRAO_INDICADOR_FAZENDA = re.compile(
+    r"\b(?:" + "|".join(re.escape(palavra) for palavra in PALAVRAS_INDICADORAS_FAZENDA_NORMALIZADAS) + r")\b"
 )
 
 def html_para_texto(html):
@@ -355,10 +447,47 @@ def decodificar_parte_email(parte):
         return payload.decode("utf-8", errors="ignore")
 
 def contem_palavra_chave_no_texto(texto):
-    return bool(PADRAO_PALAVRA_CHAVE.search(normalizar_texto(texto)))
+    texto_normalizado = normalizar_texto(texto)
+    if PADRAO_PALAVRA_CHAVE.search(texto_normalizado):
+        return True
+    if PADRAO_INDICADOR_FAZENDA.search(texto_normalizado):
+        return True
+    return any(frase in texto_normalizado for frase in FRASES_CHAVE_CORPO_NORMALIZADAS)
 
-def mensagem_atende_regra(msg):
-    """Valida palavras-chave no corpo sem montar o e-mail inteiro em memória."""
+def obter_sufixo_nome(assunto_normalizado, texto):
+    texto_normalizado = normalizar_texto(texto)
+    if assunto_indica_domestica(assunto_normalizado) or "domestica" in texto_normalizado:
+        return "DOM"
+    if assunto_indica_fazenda(assunto_normalizado) or PADRAO_INDICADOR_FAZENDA.search(texto_normalizado):
+        return "FAZ"
+    return ""
+
+def assunto_indica_domestica(assunto_normalizado):
+    return any(
+        "domestica" in assunto_gatilho and assunto_gatilho in assunto_normalizado
+        for assunto_gatilho in ASSUNTOS_GATILHO_NORMALIZADOS
+    )
+
+def assunto_indica_fazenda(assunto_normalizado):
+    return any(parte.strip() == "fazenda" for parte in re.split(r"\s*-\s*", assunto_normalizado))
+
+def analisar_mensagem(msg, assunto_normalizado):
+    """Valida o corpo e identifica se o nome deve receber sufixo."""
+    atende_regra = False
+    sufixo_nome = "DOM" if assunto_indica_domestica(assunto_normalizado) else ""
+    trechos_texto = []
+
+    def analisar_texto(texto):
+        nonlocal sufixo_nome
+        if not texto:
+            return False
+        trechos_texto.append(texto)
+
+        if not sufixo_nome:
+            sufixo_nome = obter_sufixo_nome(assunto_normalizado, texto)
+
+        return contem_palavra_chave_no_texto(texto)
+
     if msg.is_multipart():
         for part in msg.walk():
             content_type = part.get_content_type()
@@ -367,17 +496,18 @@ def mensagem_atende_regra(msg):
                 continue
             if content_type == "text/plain":
                 texto = decodificar_parte_email(part)
-                if texto and contem_palavra_chave_no_texto(texto):
-                    return True
+                if analisar_texto(texto):
+                    atende_regra = True
             elif content_type == "text/html":
                 texto_html = decodificar_parte_email(part)
-                if texto_html and contem_palavra_chave_no_texto(html_para_texto(texto_html)):
-                    return True
+                if analisar_texto(html_para_texto(texto_html)):
+                    atende_regra = True
     else:
         if msg.get_content_type() == "text/html":
-            return contem_palavra_chave_no_texto(html_para_texto(decodificar_parte_email(msg)))
-        return contem_palavra_chave_no_texto(decodificar_parte_email(msg))
-    return False
+            atende_regra = analisar_texto(html_para_texto(decodificar_parte_email(msg)))
+        else:
+            atende_regra = analisar_texto(decodificar_parte_email(msg))
+    return atende_regra, sufixo_nome, "\n".join(trechos_texto)
 
 def obter_assunto_por_id(mail, id_email):
     status, dados = mail.fetch(id_email, "(BODY.PEEK[HEADER.FIELDS (SUBJECT)])")
@@ -413,7 +543,6 @@ def processar_emails():
             return
 
         ids_emails = mensagens[0].split()
-        assunto_gatilho_normalizado = ASSUNTO_GATILHO.casefold()
         pastas_validadas = set()
 
         for id_email in ids_emails:
@@ -421,7 +550,8 @@ def processar_emails():
             if not assunto:
                 continue
 
-            if assunto_gatilho_normalizado not in assunto.casefold():
+            assunto_normalizado = normalizar_texto(assunto)
+            if not any(assunto_gatilho in assunto_normalizado for assunto_gatilho in ASSUNTOS_GATILHO_NORMALIZADOS):
                 continue
 
             res, msg_data = mail.fetch(id_email, "(BODY.PEEK[])")
@@ -434,32 +564,44 @@ def processar_emails():
 
                 msg = email.message_from_bytes(resposta_part[1])
 
-                if mensagem_atende_regra(msg):
+                atende_regra, sufixo_nome, texto_email = analisar_mensagem(msg, assunto_normalizado)
+                if atende_regra:
+                    processo_domestica = sufixo_nome == "DOM" or assunto_indica_domestica(assunto_normalizado)
+                    processo_fazenda = sufixo_nome == "FAZ" or assunto_indica_fazenda(assunto_normalizado)
                     
-                    # 1. Extrai CNPJ do Assunto
-                    cnpj = extrair_cnpj(assunto)
-                    if not cnpj:
-                        print(f"Ignorado: CNPJ não localizado no título: '{assunto}'")
+                    # 1. Extrai o documento do assunto conforme o tipo de processo
+                    tipo_documento, identificador = extrair_documento(
+                        assunto,
+                        assunto_domestica=processo_domestica,
+                        assunto_fazenda=processo_fazenda,
+                    )
+                    if not identificador:
+                        tipo_documento, identificador = extrair_documento(
+                            texto_email,
+                            assunto_domestica=processo_domestica,
+                            assunto_fazenda=processo_fazenda,
+                        )
+                    if not identificador:
+                        print(f"Ignorado: Documento não localizado no título/corpo: '{assunto}'")
                         break
                     
-                    print(f"Processando CNPJ: {cnpj}")
+                    print(f"Processando {tipo_documento}: {identificador}")
                     
                     # 2. Busca dados atuais na API (para não apagar Razão/Fantasia no POST)
-                    dados_empresa = buscar_dados_empresa(cnpj)
+                    dados_empresa = buscar_dados_empresa(identificador)
                     if not dados_empresa:
-                        print(f"Aviso: Empresa CNPJ {cnpj} não encontrada no Acessórias. Automação pausada para este e-mail.")
+                        print(
+                            f"Aviso: Empresa {tipo_documento} {identificador} não encontrada no Acessórias. "
+                            "Automação pausada para este e-mail."
+                        )
                         break
                     
                     razao_atual = dados_empresa.get("Razao", "")
                     fantasia_atual = dados_empresa.get("Fantasia", razao_atual)
 
                     # 3. Formatação do Nome (A Fonte Única de Verdade)
-                    if "-" in assunto:
-                        nome_empresa_bruto = assunto.split("-", 1)[1].strip()
-                    else:
-                        nome_empresa_bruto = assunto
-
-                    nome_empresa_formatado = formatar_nome_empresa(nome_empresa_bruto)
+                    nome_empresa_bruto = extrair_nome_empresa_assunto(assunto)
+                    nome_empresa_formatado = formatar_nome_empresa(nome_empresa_bruto, sufixo_nome)
                     nome_pasta_seguro = limpar_nome_pasta(nome_empresa_formatado)
                     caminho_completo = os.path.join(CAMINHO_REDE, nome_pasta_seguro)
 
@@ -473,24 +615,24 @@ def processar_emails():
                                 nomes_subpastas = ", ".join(os.path.basename(item) for item in subpastas_criadas)
                                 print(f"Subpastas padrão criadas em '{nome_pasta_seguro}': {nomes_subpastas}")
                                 registrar_log_automacao(
-                                    f"SUBPASTAS_CRIADAS | CNPJ={cnpj} | Pasta={nome_pasta_seguro} | Subpastas={nomes_subpastas}"
+                                    f"SUBPASTAS_CRIADAS | TipoDocumento={tipo_documento} | Documento={identificador} | Pasta={nome_pasta_seguro} | Subpastas={nomes_subpastas}"
                                 )
                             pastas_criadas_no_dia += 1
                             registrar_log_automacao(
-                                f"PASTA_CRIADA | CNPJ={cnpj} | Pasta={nome_pasta_seguro} | Caminho={caminho_completo}"
+                                f"PASTA_CRIADA | TipoDocumento={tipo_documento} | Documento={identificador} | Pasta={nome_pasta_seguro} | Caminho={caminho_completo}"
                             )
                             # Assim que a pasta eh criada, atualiza o apelido oficial no Acessorias.
-                            atualizar_apelido_acessorias(cnpj, razao_atual, fantasia_atual, nome_pasta_seguro)
+                            atualizar_apelido_acessorias(identificador, razao_atual, fantasia_atual, nome_pasta_seguro)
                         else:
                             print(f"Aviso: A pasta {caminho_completo} já existe.")
                             # Se a pasta ja existir, forca o apelido oficial para refletir o nome da pasta.
-                            atualizar_apelido_acessorias(cnpj, razao_atual, fantasia_atual, nome_pasta_seguro)
+                            atualizar_apelido_acessorias(identificador, razao_atual, fantasia_atual, nome_pasta_seguro)
 
                         pastas_validadas.add(caminho_completo)
                     else:
                         print(f"Aviso: A pasta {caminho_completo} já existe (Cache).")
                         # Mesmo no cache local, garante sincronizacao do apelido com o nome da pasta.
-                        atualizar_apelido_acessorias(cnpj, razao_atual, fantasia_atual, nome_pasta_seguro)
+                        atualizar_apelido_acessorias(identificador, razao_atual, fantasia_atual, nome_pasta_seguro)
 
                     # 5. Aplica o marcador do Gmail (Mantém como não lido)
                     mail.store(id_email, '+X-GM-LABELS', f'"{MARCADOR_GMAIL}"')
